@@ -127,13 +127,13 @@
           <div class="number" id="stat-stock">0</div>
           <div class="label">Stock total</div>
         </div>
-        <div class="stat-card alert">
+        <div class="stat-card alert" role="button" tabindex="0" onclick="openCaducidadList('caducados')" style="cursor:pointer" title="Ver caducados">
           <div class="number" id="stat-caducados">0</div>
-          <div class="label">Caducados</div>
+          <div class="label">Caducados · tocar</div>
         </div>
-        <div class="stat-card warning">
+        <div class="stat-card warning" role="button" tabindex="0" onclick="openCaducidadList('proximos')" style="cursor:pointer" title="Ver próximos a caducar">
           <div class="number" id="stat-proximos">0</div>
-          <div class="label">Caducan ≤30d</div>
+          <div class="label">Caducan ≤30d · tocar</div>
         </div>
       </div>
 
@@ -158,7 +158,11 @@
 
     <!-- ALERTAS -->
     <div id="screen-alertas" class="screen">
-      <h3 class="section-title">⚠️ Alertas de caducidad</h3>
+      <div class="flex-between mb-8">
+        <button class="btn btn-sm btn-secondary" onclick="navigate('dashboard')">← Inicio</button>
+      </div>
+      <h3 class="section-title" id="alertas-title">⚠️ Alertas de caducidad</h3>
+      <p class="text-sm text-muted mb-8" id="alertas-hint">Medicamentos y material sanitario</p>
       <div id="alertas-list"></div>
     </div>
 

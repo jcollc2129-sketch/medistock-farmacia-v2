@@ -996,3 +996,7 @@ textarea, select {
   object-fit: cover;
   background: #e2e8f0;
 }
+
+.stat-card[role="button"] { transition: transform .12s ease, box-shadow .12s ease; }
+.stat-card[role="button"]:active { transform: scale(0.97); }
+.stat-card.alert, .stat-card.warning { user-select: none; -webkit-tap-highlight-color: transparent; }

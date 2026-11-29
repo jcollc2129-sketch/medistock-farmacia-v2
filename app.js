@@ -278,7 +278,7 @@ function navigate(screen) {
   if (nav) nav.classList.add('active');
 
   // Load data for screen
-  if (screen === 'dashboard') loadDashboard();
+  if (screen === 'dashboard') { alertasFiltroActual = 'todos'; loadDashboard(); }
   if (screen === 'inventario') loadInventario();
   if (screen === 'alertas') loadAlertas();
   if (screen === 'usuarios') loadUsuarios();
@@ -335,11 +335,23 @@ async function loadDashboard() {
   let caducados = 0;
   let proximos = 0;
   lotes.forEach(l => {
-    if (l.cantidad <= 0) return;
+    if (l.cantidad <= 0 || !l.caducidad) return;
     const cad = new Date(l.caducidad);
+    if (isNaN(cad.getTime())) return;
     if (cad < hoy) caducados++;
     else if (cad <= en30) proximos++;
   });
+  // Material sanitario
+  try {
+    const lotesMat = await getAllLotesMaterial();
+    (lotesMat || []).forEach(l => {
+      if ((l.cantidad || 0) <= 0 || !l.caducidad) return;
+      const cad = new Date(l.caducidad);
+      if (isNaN(cad.getTime())) return;
+      if (cad < hoy) caducados++;
+      else if (cad <= en30) proximos++;
+    });
+  } catch (e) {}
 
   document.getElementById('stat-meds').textContent = totalMeds;
   document.getElementById('stat-stock').textContent = totalStock;
@@ -1474,22 +1486,49 @@ function onLoteSelectChange() {
   }
 }
 
-// ========== ALERTAS ==========
+// ========== ALERTAS / CADUCIDAD ==========
+let alertasFiltroActual = 'todos'; // 'todos' | 'caducados' | 'proximos'
+
+function openCaducidadList(filtro) {
+  alertasFiltroActual = filtro || 'todos';
+  navigate('alertas');
+}
+
 async function loadAlertas() {
+  const filtro = alertasFiltroActual || 'todos';
+  const title = document.getElementById('alertas-title');
+  const hint = document.getElementById('alertas-hint');
+  if (title) {
+    title.textContent = filtro === 'caducados'
+      ? '⛔ Medicamentos y material caducados'
+      : filtro === 'proximos'
+        ? '⏰ Caducan en 30 días o menos'
+        : '⚠️ Alertas de caducidad';
+  }
+  if (hint) {
+    hint.textContent = filtro === 'caducados'
+      ? 'Lotes con fecha de caducidad ya pasada (tocar para ver ficha)'
+      : filtro === 'proximos'
+        ? 'Lotes que caducan en los próximos 30 días'
+        : 'Caducidad y stock mínimo · medicamentos y material';
+  }
+
   const lotes = await getAllLotes();
   const meds = await getMedicamentos();
   const hoy = new Date();
-  const en30 = new Date();
+  hoy.setHours(0, 0, 0, 0);
+  const en30 = new Date(hoy);
   en30.setDate(en30.getDate() + 30);
-  const en90 = new Date();
+  const en90 = new Date(hoy);
   en90.setDate(en90.getDate() + 90);
 
   const alerts = [];
 
-  // Caducidad
+  // Medicamentos
   for (const l of lotes) {
-    if (l.cantidad <= 0) continue;
+    if ((l.cantidad || 0) <= 0 || !l.caducidad) continue;
     const cad = new Date(l.caducidad);
+    if (isNaN(cad.getTime())) continue;
     const med = meds.find(m => m.id === l.medicamentoId);
     if (!med) continue;
 
@@ -1498,77 +1537,137 @@ async function loadAlertas() {
     else if (cad <= en30) nivel = 'proximo30';
     else if (cad <= en90) nivel = 'proximo90';
 
-    if (nivel) {
+    if (!nivel) continue;
+    if (filtro === 'caducados' && nivel !== 'caducado') continue;
+    if (filtro === 'proximos' && nivel !== 'proximo30') continue;
+
+    alerts.push({
+      tipo: 'caducidad',
+      kind: 'med',
+      med,
+      lote: l,
+      nivel,
+      dias: Math.ceil((cad - hoy) / (1000 * 60 * 60 * 24)),
+      nombre: med.nombreComercial || med.principioActivo || 'Medicamento',
+      foto: med.foto,
+      onClick: `openDetalleMed(${med.id})`
+    });
+  }
+
+  // Material sanitario
+  try {
+    const mats = await getMateriales();
+    const lotesMat = await getAllLotesMaterial();
+    for (const l of (lotesMat || [])) {
+      if ((l.cantidad || 0) <= 0 || !l.caducidad) continue;
+      const cad = new Date(l.caducidad);
+      if (isNaN(cad.getTime())) continue;
+      const mat = mats.find(m => m.id === l.materialId);
+      if (!mat) continue;
+
+      let nivel = null;
+      if (cad < hoy) nivel = 'caducado';
+      else if (cad <= en30) nivel = 'proximo30';
+      else if (cad <= en90) nivel = 'proximo90';
+
+      if (!nivel) continue;
+      if (filtro === 'caducados' && nivel !== 'caducado') continue;
+      if (filtro === 'proximos' && nivel !== 'proximo30') continue;
+
       alerts.push({
         tipo: 'caducidad',
-        med,
+        kind: 'material',
+        mat,
         lote: l,
         nivel,
-        dias: Math.ceil((cad - hoy) / (1000 * 60 * 60 * 24))
+        dias: Math.ceil((cad - hoy) / (1000 * 60 * 60 * 24)),
+        nombre: mat.nombre || 'Material',
+        foto: mat.foto,
+        onClick: typeof openDetalleMaterial === 'function' ? `openDetalleMaterial(${mat.id})` : `navigate('material')`
       });
+    }
+  } catch (e) {
+    console.warn('alertas material', e);
+  }
+
+  // Stock bajo (solo en vista completa)
+  if (filtro === 'todos') {
+    for (const med of meds) {
+      const min = med.stockMinimo != null ? med.stockMinimo : 0;
+      if (min <= 0) continue;
+      const stock = await getStockTotal(med.id);
+      if (stock < min) {
+        alerts.push({
+          tipo: 'stock',
+          kind: 'med',
+          med,
+          stock,
+          min,
+          nivel: 'bajo_minimo',
+          nombre: med.nombreComercial || med.principioActivo,
+          onClick: `openDetalleMed(${med.id})`
+        });
+      }
     }
   }
 
-  // Stock bajo mínimo (dotación)
-  for (const med of meds) {
-    const min = med.stockMinimo != null ? med.stockMinimo : 0;
-    if (min <= 0) continue;
-    const stock = await getStockTotal(med.id);
-    if (stock < min) {
-      alerts.push({
-        tipo: 'stock',
-        med,
-        stock,
-        min,
-        nivel: 'bajo_minimo'
-      });
+  alerts.sort((x, y) => {
+    if (x.tipo !== y.tipo) return x.tipo === 'stock' ? -1 : 1;
+    if (x.tipo === 'caducidad') {
+      const dx = x.lote && x.lote.caducidad ? new Date(x.lote.caducidad) : 0;
+      const dy = y.lote && y.lote.caducidad ? new Date(y.lote.caducidad) : 0;
+      return dx - dy;
     }
-  }
-
-  alerts.sort((a, b) => {
-    if (a.tipo !== b.tipo) return a.tipo === 'stock' ? -1 : 1;
-    if (a.tipo === 'caducidad') return new Date(a.lote.caducidad) - new Date(b.lote.caducidad);
-    return (a.stock / a.min) - (b.stock / b.min);
+    return (x.stock / x.min) - (y.stock / y.min);
   });
 
   const container = document.getElementById('alertas-list');
+  if (!container) return;
   if (alerts.length === 0) {
-    container.innerHTML = '<div class="empty-state"><div class="icon">✅</div>No hay alertas de caducidad ni de stock mínimo</div>';
+    const emptyMsg = filtro === 'caducados'
+      ? 'No hay lotes caducados'
+      : filtro === 'proximos'
+        ? 'No hay lotes que caduquen en 30 días'
+        : 'No hay alertas de caducidad ni de stock mínimo';
+    container.innerHTML = `<div class="empty-state"><div class="icon">✅</div>${emptyMsg}</div>`;
     return;
   }
 
   let html = '';
-  for (const a of alerts) {
-    if (a.tipo === 'stock') {
+  for (const item of alerts) {
+    if (item.tipo === 'stock') {
       html += `
-      <div class="alert-item" onclick="openDetalleMed(${a.med.id})">
+      <div class="alert-item" onclick="${item.onClick}">
         <div class="med-photo placeholder">📉</div>
         <div class="med-info">
-          <div class="name">${escapeHtml(a.med.nombreComercial || a.med.principioActivo)}</div>
-          <div class="principio">Stock ${a.stock} / mínimo ${a.min}</div>
-          <div class="meta">
-            <span class="badge badge-bajo">BAJO MÍNIMO</span>
-            ${a.med.grupoTerapeutico ? escapeHtml(a.med.grupoTerapeutico) : ''}
-          </div>
+          <div class="name">${escapeHtml(item.nombre)}</div>
+          <div class="principio">Stock ${item.stock} / mínimo ${item.min}</div>
+          <div class="meta"><span class="badge badge-bajo">BAJO MÍNIMO</span></div>
         </div>
       </div>`;
       continue;
     }
-    const badge = a.nivel === 'caducado' ? 'badge-caducado' :
-                  a.nivel === 'proximo30' ? 'badge-proximo' : 'badge-bajo';
-    const label = a.nivel === 'caducado' ? 'CADUCADO' : `${a.dias} días`;
+    const badge = item.nivel === 'caducado' ? 'badge-caducado' :
+                  item.nivel === 'proximo30' ? 'badge-proximo' : 'badge-bajo';
+    const label = item.nivel === 'caducado' ? 'CADUCADO' :
+                  (item.dias < 0 ? 'CADUCADO' : `${item.dias} días`);
+    const tipoTag = item.kind === 'material' ? 'Material' : 'Medicamento';
+    const icon = item.kind === 'material' ? '🩹' : '💊';
+    const loteNum = (item.lote && (item.lote.numeroLote || item.lote.lote)) || 'S/N';
+    const cant = item.lote ? (item.lote.cantidad || 0) : 0;
+    const cadStr = item.lote && item.lote.caducidad ? formatDateShort(item.lote.caducidad) : '—';
 
     html += `
-      <div class="alert-item" onclick="openDetalleMed(${a.med.id})">
-        ${a.med.foto
-          ? `<img class="med-photo" src="${a.med.foto}" alt="">`
-          : `<div class="med-photo placeholder">💊</div>`}
+      <div class="alert-item" onclick="${item.onClick}">
+        ${item.foto
+          ? `<img class="med-photo" src="${item.foto}" alt="">`
+          : `<div class="med-photo placeholder">${icon}</div>`}
         <div class="med-info">
-          <div class="name">${escapeHtml(a.med.nombreComercial || a.med.principioActivo)}</div>
-          <div class="principio">Lote ${escapeHtml(a.lote.numeroLote)} · ${a.lote.cantidad} uds</div>
+          <div class="name">${escapeHtml(item.nombre)}</div>
+          <div class="principio">${tipoTag} · Lote ${escapeHtml(String(loteNum))} · ${cant} uds</div>
           <div class="meta">
             <span class="badge ${badge}">${label}</span>
-            Cad: ${formatDateShort(a.lote.caducidad)}
+            Cad: ${cadStr}
           </div>
         </div>
       </div>`;
