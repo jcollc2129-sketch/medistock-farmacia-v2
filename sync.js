@@ -99,15 +99,26 @@ async function importAllData(data) {
   return true;
 }
 
+async function fetchWithTimeout(url, options, ms) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), ms || 10000);
+  try {
+    const res = await fetch(url, { ...(options || {}), signal: ctrl.signal });
+    return res;
+  } finally {
+    clearTimeout(t);
+  }
+}
+
 async function pushToCloud() {
   if (!navigator.onLine) return { ok: false, offline: true };
   try {
     const payload = await exportAllData();
-    const res = await fetch(SYNC_URL, {
+    const res = await fetchWithTimeout(SYNC_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
-    });
+    }, 12000);
     const json = await res.json().catch(() => ({}));
     if (!res.ok) {
       if (res.status === 503 || json.localOnly) {
@@ -129,7 +140,7 @@ async function pushToCloud() {
 async function pullFromCloud() {
   if (!navigator.onLine) return { ok: false, offline: true };
   try {
-    const res = await fetch(SYNC_URL, { method: "GET" });
+    const res = await fetchWithTimeout(SYNC_URL, { method: "GET" }, 10000);
     const data = await res.json().catch(() => null);
     if (!res.ok) {
       if (res.status === 503 || (data && data.localOnly)) {
@@ -201,6 +212,11 @@ function updateSyncStatus(ok, reason) {
   if (!navigator.onLine) {
     el.textContent = "📴 Sin conexión (datos locales)";
     el.style.color = "#d97706";
+    return;
+  }
+  if (reason === "syncing") {
+    el.textContent = "☁️ Sincronizando…";
+    el.style.color = "#0284c7";
     return;
   }
   if (reason === "nube-no-config") {

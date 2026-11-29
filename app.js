@@ -53,11 +53,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     (async () => {
       try {
         if (navigator.onLine && typeof pullFromCloud === 'function') {
-          setBootStatus('Sincronizando…');
+          // No bloquear login: sync sin mensaje largo
           const r = await pullFromCloud();
           if (r && r.imported) {
             console.log('Nube importada al inicio');
-            // Si ya había sesión, refrescar pantallas
             if (currentUser && typeof loadDashboard === 'function') {
               try { loadDashboard(); } catch (e) {}
             }
@@ -248,22 +247,32 @@ function closeModalQrUser() {
 
 async function showApp() {
   setLoginVisible(false);
-  document.getElementById('header-user').textContent = `${currentUser.nombre} (${currentUser.rol})`;
-  // Sincronizar al entrar
-  try {
-    const result = await pullFromCloud();
-    if (result.imported) {
-      showToast('Datos sincronizados desde la nube');
-    }
-  } catch (e) {
-    console.warn(e);
-  }
+  const hu = document.getElementById('header-user');
+  if (hu) hu.textContent = `${currentUser.nombre} (${currentUser.rol})`;
   updateSyncStatus(navigator.onLine);
+  // Entrar YA a la app (no esperar a la nube)
   navigate('dashboard');
 
   const btnUsers = document.getElementById('btn-header-usuarios');
   if (btnUsers) btnUsers.style.display = (currentUser && currentUser.rol === 'admin') ? 'inline-flex' : 'none';
 
+  // Sincronizar en segundo plano (con internet a veces tarda)
+  if (navigator.onLine && typeof pullFromCloud === 'function') {
+    setTimeout(async () => {
+      try {
+        if (typeof updateSyncStatus === 'function') updateSyncStatus(true, 'syncing');
+        const result = await pullFromCloud();
+        if (result && result.imported) {
+          showToast('Datos actualizados desde la nube');
+          if (typeof loadDashboard === 'function') loadDashboard();
+        }
+      } catch (e) {
+        console.warn('sync background', e);
+      } finally {
+        try { updateSyncStatus(navigator.onLine); } catch (e2) {}
+      }
+    }, 50);
+  }
 }
 
 // ========== NAVIGATION ==========

@@ -1,5 +1,5 @@
 /* MediStock SW v55 — Android PWA blank-screen fix */
-const CACHE_NAME = 'medistock-v56';
+const CACHE_NAME = 'medistock-v57';
 const SHELL = [
   './',
   './index.html',
