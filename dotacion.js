@@ -1,3 +1,7 @@
+/* MediStock dotacion.js — v59
+ * Resumen: eliminado GELASPAN duplicado (stockMinimo 0) manteniendo la entrada con stock mínimo 10.
+ * Verificar: importar hospitalario no duplica GELASPAN.
+ */
 // Dotación mínima de medicamentos (sin nombre comercial)
 // Fuente: listado de dotación para centros >300 hombres
 const DOTACION_MINIMA = [
@@ -394,7 +398,6 @@ const DOTACION_HOSPITALARIO = [
   { nombreComercial: "ESOMEPRAZOL NORMON 40 MG POLVO PARA SOLUCIÓN INYECTABLE Y PARA PERFUSIÓN EFG, 50 viales", presentacion: "Vial", stockMinimo: 20, categoria: "vial" },
   { nombreComercial: "FIBRYGA 1 G POLVO Y DISOLVENTE PARA SOLUCIÓN INYECTABLE Y PARA PERFUSIÓN, 1 vial (polvo) + 1 vial de disolvente + 1 Dispositivo de transferencia + 1 Filtro", presentacion: "Vial", stockMinimo: 8, categoria: "vial" },
   { nombreComercial: "Furosemida, SEGURIL 250 mg/25 ml SOLUCIÓN INYECTABLE", presentacion: "Ampolla", stockMinimo: 18, categoria: "ampollas" },
-  { nombreComercial: "GELASPAN 40 MG/ML SOLUCIÓN PARA PERFUSIÓN, 10 frascos de 500 ml", presentacion: "Frasco", stockMinimo: 0, categoria: "otros" },
   { nombreComercial: "GLUCOCEMIN 50% CONCENTRADO PARA SOLUCIÓN PARA PERFUSIÓN 20 ampollas de 20 ml (MP Connect)", presentacion: "Ampolla", stockMinimo: 30, categoria: "ampollas" },
   { nombreComercial: "HIDONAC ANTIDOTO 200 MG/ML CONCENTRADO PARA SOLUCIÓN PARA PERFUSIÓN, 1 vial de 25 ml", presentacion: "Vial", stockMinimo: 5, categoria: "vial" },
   { nombreComercial: "HIDROCLORURO DE FENILEFRINA ALTAN 10 mg/ml SOLUCIÓN INYECTABLE, 10 ampollas de 1 ml", presentacion: "Ampolla", stockMinimo: 20, categoria: "ampollas" },

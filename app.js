@@ -1,3 +1,8 @@
+/* MediStock app.js — v59
+ * Resumen: fechas caducidad unificadas (toDateKey/caducidadNivel); saveExtraMov actualiza lote/caducidad + movimientos;
+ * openDetalleExtra muestra historial; escapeHtml + ' y \; compressImageFile reutilizable; cargarDotacion/cargarCatalogos unificados.
+ * Verificar: lab/vacunas entrada con lote; dashboard=alertas caducados; fotos med/mat/extra; botones catálogo.
+ */
 // MediStock Farmacia - Main Application
 let currentUser = null;
 let html5QrCode = null;
@@ -344,23 +349,21 @@ async function loadDashboard() {
   let caducados = 0;
   let proximos = 0;
   lotes.forEach(l => {
-    if (l.cantidad <= 0 || !l.caducidad) return;
-    const cad = new Date(l.caducidad);
-    if (isNaN(cad.getTime())) return;
-    if (cad < hoy) caducados++;
-    else if (cad <= en30) proximos++;
+    if ((l.cantidad || 0) <= 0 || !l.caducidad) return;
+    const nivel = caducidadNivel(l.caducidad);
+    if (nivel === 'caducado') caducados++;
+    else if (nivel === 'proximo30') proximos++;
   });
   // Material sanitario
   try {
     const lotesMat = await getAllLotesMaterial();
     (lotesMat || []).forEach(l => {
       if ((l.cantidad || 0) <= 0 || !l.caducidad) return;
-      const cad = new Date(l.caducidad);
-      if (isNaN(cad.getTime())) return;
-      if (cad < hoy) caducados++;
-      else if (cad <= en30) proximos++;
+      const nivel = caducidadNivel(l.caducidad);
+      if (nivel === 'caducado') caducados++;
+      else if (nivel === 'proximo30') proximos++;
     });
-  } catch (e) {}
+  } catch (e) { console.warn('dashboard material lotes', e); }
 
   document.getElementById('stat-meds').textContent = totalMeds;
   document.getElementById('stat-stock').textContent = totalStock;
@@ -526,10 +529,10 @@ async function openDetalleMed(id) {
     lotes.sort((a, b) => new Date(a.caducidad) - new Date(b.caducidad));
     for (const l of lotes) {
       if (l.cantidad <= 0) continue;
-      const cad = new Date(l.caducidad);
+      const nivel = l.caducidad ? caducidadNivel(l.caducidad) : null;
       let cls = '';
-      if (cad < hoy) cls = 'caducado';
-      else if (cad <= en30) cls = 'proximo';
+      if (nivel === 'caducado') cls = 'caducado';
+      else if (nivel === 'proximo30') cls = 'proximo';
 
       lotesHtml += `
         <div class="lote-item ${cls}">
@@ -725,6 +728,35 @@ async function saveMedicamento(e) {
 }
 
 // ========== FOTO ==========
+
+/** Comprime una foto a JPEG (data URL). */
+function compressImageFile(file, maxW = 600, quality = 0.7) {
+  return new Promise((resolve, reject) => {
+    if (!file) return resolve(null);
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error || new Error('FileReader'));
+    reader.onload = (ev) => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('No se pudo leer la imagen'));
+      img.onload = () => {
+        try {
+          const canvas = document.createElement('canvas');
+          let w = img.width, h = img.height;
+          if (w > maxW) { h = Math.round((h * maxW) / w); w = maxW; }
+          canvas.width = w;
+          canvas.height = h;
+          canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+          resolve(canvas.toDataURL('image/jpeg', quality));
+        } catch (err) {
+          reject(err);
+        }
+      };
+      img.src = ev.target.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 function capturePhoto() {
   document.getElementById('med-foto-input').click();
 }
@@ -732,25 +764,15 @@ function capturePhoto() {
 function handlePhotoSelect(e) {
   const file = e.target.files && e.target.files[0];
   if (!file) return;
-  const reader = new FileReader();
-  reader.onload = (ev) => {
-    const img = new Image();
-    img.onload = () => {
-      const canvas = document.createElement('canvas');
-      const maxW = 600;
-      let w = img.width, h = img.height;
-      if (w > maxW) { h = (h * maxW) / w; w = maxW; }
-      canvas.width = w; canvas.height = h;
-      canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-      currentPhoto = canvas.toDataURL('image/jpeg', 0.7);
-      const preview = document.getElementById('med-foto-preview');
-      if (preview) { preview.src = currentPhoto; preview.style.display = 'block'; }
-    };
-    img.src = ev.target.result;
-  };
-  reader.readAsDataURL(file);
+  compressImageFile(file).then((dataUrl) => {
+    currentPhoto = dataUrl;
+    const preview = document.getElementById('med-foto-preview');
+    if (preview) { preview.src = currentPhoto; preview.style.display = 'block'; }
+  }).catch((err) => {
+    console.warn('handlePhotoSelect', err);
+    showToast('No se pudo procesar la foto');
+  });
 }
-
 
 function removePhoto() {
   currentPhoto = null;
@@ -1524,28 +1546,14 @@ async function loadAlertas() {
 
   const lotes = await getAllLotes();
   const meds = await getMedicamentos();
-  const hoy = new Date();
-  hoy.setHours(0, 0, 0, 0);
-  const en30 = new Date(hoy);
-  en30.setDate(en30.getDate() + 30);
-  const en90 = new Date(hoy);
-  en90.setDate(en90.getDate() + 90);
-
   const alerts = [];
 
   // Medicamentos
   for (const l of lotes) {
     if ((l.cantidad || 0) <= 0 || !l.caducidad) continue;
-    const cad = new Date(l.caducidad);
-    if (isNaN(cad.getTime())) continue;
     const med = meds.find(m => m.id === l.medicamentoId);
     if (!med) continue;
-
-    let nivel = null;
-    if (cad < hoy) nivel = 'caducado';
-    else if (cad <= en30) nivel = 'proximo30';
-    else if (cad <= en90) nivel = 'proximo90';
-
+    const nivel = caducidadNivel(l.caducidad);
     if (!nivel) continue;
     if (filtro === 'caducados' && nivel !== 'caducado') continue;
     if (filtro === 'proximos' && nivel !== 'proximo30') continue;
@@ -1556,7 +1564,7 @@ async function loadAlertas() {
       med,
       lote: l,
       nivel,
-      dias: Math.ceil((cad - hoy) / (1000 * 60 * 60 * 24)),
+      dias: diasHastaCaducidad(l.caducidad),
       nombre: med.nombreComercial || med.principioActivo || 'Medicamento',
       foto: med.foto,
       onClick: `openDetalleMed(${med.id})`
@@ -1569,16 +1577,9 @@ async function loadAlertas() {
     const lotesMat = await getAllLotesMaterial();
     for (const l of (lotesMat || [])) {
       if ((l.cantidad || 0) <= 0 || !l.caducidad) continue;
-      const cad = new Date(l.caducidad);
-      if (isNaN(cad.getTime())) continue;
       const mat = mats.find(m => m.id === l.materialId);
       if (!mat) continue;
-
-      let nivel = null;
-      if (cad < hoy) nivel = 'caducado';
-      else if (cad <= en30) nivel = 'proximo30';
-      else if (cad <= en90) nivel = 'proximo90';
-
+      const nivel = caducidadNivel(l.caducidad);
       if (!nivel) continue;
       if (filtro === 'caducados' && nivel !== 'caducado') continue;
       if (filtro === 'proximos' && nivel !== 'proximo30') continue;
@@ -1589,7 +1590,7 @@ async function loadAlertas() {
         mat,
         lote: l,
         nivel,
-        dias: Math.ceil((cad - hoy) / (1000 * 60 * 60 * 24)),
+        dias: diasHastaCaducidad(l.caducidad),
         nombre: mat.nombre || 'Material',
         foto: mat.foto,
         onClick: typeof openDetalleMaterial === 'function' ? `openDetalleMaterial(${mat.id})` : `navigate('material')`
@@ -1799,6 +1800,59 @@ function renderMovAudit(m) {
 }
 
 // ========== UTILS ==========
+/** Fecha calendario local YYYY-MM-DD (evita desfases UTC). */
+function toDateKey(value) {
+  if (value == null || value === '') return null;
+  if (typeof value === 'string') {
+    const m = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) return m[1] + '-' + m[2] + '-' + m[3];
+  }
+  const d = value instanceof Date ? value : new Date(value);
+  if (isNaN(d.getTime())) return null;
+  const y = d.getFullYear();
+  const mo = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return y + '-' + mo + '-' + day;
+}
+function todayKey() {
+  return toDateKey(new Date());
+}
+function addDaysToKey(key, days) {
+  if (!key) return null;
+  const parts = key.split('-').map(Number);
+  if (parts.length < 3) return null;
+  const d = new Date(parts[0], parts[1] - 1, parts[2]);
+  d.setDate(d.getDate() + days);
+  return toDateKey(d);
+}
+/** -1 si a<b, 0 igual, 1 si a>b */
+function compareDateKeys(a, b) {
+  if (!a && !b) return 0;
+  if (!a) return 1;
+  if (!b) return -1;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+/** 'caducado' | 'proximo30' | 'proximo90' | null */
+function caducidadNivel(caducidad, daysProx = 30, days90 = 90) {
+  const cad = toDateKey(caducidad);
+  if (!cad) return null;
+  const hoy = todayKey();
+  if (compareDateKeys(cad, hoy) < 0) return 'caducado';
+  if (compareDateKeys(cad, addDaysToKey(hoy, daysProx)) <= 0) return 'proximo30';
+  if (compareDateKeys(cad, addDaysToKey(hoy, days90)) <= 0) return 'proximo90';
+  return null;
+}
+function diasHastaCaducidad(caducidad) {
+  const cad = toDateKey(caducidad);
+  const hoy = todayKey();
+  if (!cad || !hoy) return null;
+  const [y1, m1, d1] = hoy.split('-').map(Number);
+  const [y2, m2, d2] = cad.split('-').map(Number);
+  const t0 = Date.UTC(y1, m1 - 1, d1);
+  const t1 = Date.UTC(y2, m2 - 1, d2);
+  return Math.round((t1 - t0) / 86400000);
+}
+
 function formatDate(iso) {
   if (!iso) return '—';
   const d = new Date(iso);
@@ -1812,8 +1866,14 @@ function formatDateShort(iso) {
 }
 
 function escapeHtml(str) {
-  if (!str) return '';
-  return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  if (str == null) return '';
+  return String(str)
+    .replace(/\\/g, '&#92;')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function showToast(msg) {
@@ -1863,24 +1923,37 @@ function fromDetalleSalida() {
 }
 
 
-async function cargarDotacion() {
-  if (!currentUser || currentUser.rol !== 'admin') {
-    showToast('Solo administradores');
-    return;
-  }
-  if (!confirm('¿Añadir medicamentos de la dotación mínima que aún no estén en el inventario?')) return;
-  showToast('Cargando dotación...');
-  const n = await importarDotacionFaltante();
+async function importarTodosCatalogosFaltantes() {
+  const n1 = await importarDotacionFaltante();
   const n2 = await importarNoCargoFaltante();
   const n3 = await importarHospitalarioFaltante();
   const n4 = await importarEstupefacientesFaltante();
   const n5 = typeof importarMaterialFaltante === 'function' ? await importarMaterialFaltante() : 0;
   const n6 = typeof importarMaterialNoCargoFaltante === 'function' ? await importarMaterialNoCargoFaltante() : 0;
-  showToast(`Catálogos: med ${n}+${n2}, hosp ${n3}, estup ${n4}, mat ${n5}+${n6}`);
-  scheduleSync();
-  loadInventario();
-  loadDashboard();
+  return { n1, n2, n3, n4, n5, n6 };
 }
+
+async function cargarDotacion() {
+  if (!currentUser || currentUser.rol !== 'admin') {
+    showToast('Solo administradores');
+    return;
+  }
+  if (!confirm('¿Añadir medicamentos/material de catálogo que aún no estén en el inventario?')) return;
+  showToast('Cargando catálogos...');
+  try {
+    const { n1, n2, n3, n4, n5, n6 } = await importarTodosCatalogosFaltantes();
+    showToast(`Catálogos: med ${n1}+${n2}, hosp ${n3}, estup ${n4}, mat ${n5}+${n6}`);
+    scheduleSync();
+    loadInventario();
+    loadDashboard();
+    if (typeof loadCargoList === 'function') loadCargoList();
+  } catch (err) {
+    console.warn('cargarDotacion', err);
+    showToast('Error al cargar catálogos');
+  }
+}
+
+
 
 
 let filtroCargoActual = 'cargo';
@@ -1972,22 +2045,7 @@ function filterCargoList() {
 }
 
 async function cargarCatalogos() {
-  if (!currentUser || currentUser.rol !== 'admin') {
-    showToast('Solo administradores');
-    return;
-  }
-  showToast('Cargando catálogos...');
-  const n1 = await importarDotacionFaltante();
-  const n2 = await importarNoCargoFaltante();
-  const n3 = await importarHospitalarioFaltante();
-  const n4 = await importarEstupefacientesFaltante();
-  const n5 = typeof importarMaterialFaltante === 'function' ? await importarMaterialFaltante() : 0;
-  const n6 = typeof importarMaterialNoCargoFaltante === 'function' ? await importarMaterialNoCargoFaltante() : 0;
-  showToast(`Añadidos: ${n1}/${n2} med, ${n3} hosp, ${n4} estup, mat ${n5}+${n6}`);
-  scheduleSync();
-  loadCargoList();
-  loadInventario();
-  loadDashboard();
+  return cargarDotacion();
 }
 
 
@@ -2338,24 +2396,16 @@ function captureMaterialPhoto() {
 function handleMaterialPhotoSelect(e) {
   const file = e.target.files && e.target.files[0];
   if (!file) return;
-  const reader = new FileReader();
-  reader.onload = (ev) => {
-    const img = new Image();
-    img.onload = () => {
-      const canvas = document.createElement('canvas');
-      const maxW = 600;
-      let w = img.width, h = img.height;
-      if (w > maxW) { h = (h * maxW) / w; w = maxW; }
-      canvas.width = w; canvas.height = h;
-      canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-      currentMaterialPhoto = canvas.toDataURL('image/jpeg', 0.7);
-      const preview = document.getElementById('mat-foto-preview');
-      if (preview) { preview.src = currentMaterialPhoto; preview.style.display = 'block'; }
-    };
-    img.src = ev.target.result;
-  };
-  reader.readAsDataURL(file);
+  compressImageFile(file).then((dataUrl) => {
+    currentMaterialPhoto = dataUrl;
+    const preview = document.getElementById('mat-foto-preview');
+    if (preview) { preview.src = currentMaterialPhoto; preview.style.display = 'block'; }
+  }).catch((err) => {
+    console.warn('handleMaterialPhotoSelect', err);
+    showToast('No se pudo procesar la foto');
+  });
 }
+
 
 
 
@@ -2504,13 +2554,15 @@ async function saveExtraMov(e) {
   e.preventDefault();
   const modulo = document.getElementById('extra-mov-modulo').value;
   const tipo = document.getElementById('extra-mov-tipo').value;
-  const id = parseInt(document.getElementById('extra-mov-select').value);
-  const cantidad = parseInt(document.getElementById('extra-mov-cantidad').value);
+  const id = parseInt(document.getElementById('extra-mov-select').value, 10);
+  const cantidad = parseInt(document.getElementById('extra-mov-cantidad').value, 10);
+  const motivo = ((document.getElementById('extra-mov-motivo') || {}).value || '').trim() || (tipo === 'entrada' ? 'Recepción' : 'Uso');
   const loteMov = ((document.getElementById('extra-mov-lote') || {}).value || '').trim() || null;
-  const cadMov = ((document.getElementById('extra-mov-caducidad') || {}).value || '') || null;
-  if (!id || !cantidad) { showToast('Completa los datos'); return; }
+  const cadMovRaw = ((document.getElementById('extra-mov-caducidad') || {}).value || '').trim() || null;
+  const cadMov = cadMovRaw ? toDateKey(cadMovRaw) : null;
+  if (!id || !cantidad || cantidad <= 0) { showToast('Completa los datos'); return; }
   const item = await getExtraItemById(modulo, id);
-  if (!item) return;
+  if (!item) { showToast('Ítem no encontrado'); return; }
   let stock = item.stock != null ? item.stock : 0;
   if (tipo === 'entrada') stock += cantidad;
   else {
@@ -2518,7 +2570,25 @@ async function saveExtraMov(e) {
     stock -= cantidad;
   }
   item.stock = stock;
+  // Actualizar lote / caducidad del ítem cuando se informa (entradas prioritario)
+  if (loteMov) item.lote = loteMov;
+  if (cadMov) item.caducidad = cadMov;
+  else if (tipo === 'entrada' && cadMovRaw) item.caducidad = cadMovRaw;
   item.updatedAt = new Date().toISOString();
+  // Trazabilidad en el propio ítem (compatible con sync de laboratorio/vacunas)
+  if (!Array.isArray(item.movimientos)) item.movimientos = [];
+  item.movimientos.unshift({
+    tipo,
+    cantidad,
+    motivo,
+    lote: loteMov || item.lote || null,
+    caducidad: cadMov || item.caducidad || null,
+    fecha: new Date().toISOString(),
+    usuario: currentUser ? (currentUser.nombre || currentUser.username) : '—',
+    username: currentUser ? currentUser.username : null,
+    userId: currentUser ? currentUser.id : null
+  });
+  if (item.movimientos.length > 100) item.movimientos = item.movimientos.slice(0, 100);
   await updateExtraItem(modulo, item);
   showToast(tipo === 'entrada' ? 'Entrada registrada' : 'Salida registrada');
   closeModal('modal-extra-mov');
@@ -2533,24 +2603,16 @@ function captureExtraPhoto() {
 function handleExtraPhotoSelect(e) {
   const file = e.target.files && e.target.files[0];
   if (!file) return;
-  const reader = new FileReader();
-  reader.onload = (ev) => {
-    const img = new Image();
-    img.onload = () => {
-      const canvas = document.createElement('canvas');
-      const maxW = 600;
-      let w = img.width, h = img.height;
-      if (w > maxW) { h = (h * maxW) / w; w = maxW; }
-      canvas.width = w; canvas.height = h;
-      canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-      currentExtraPhoto = canvas.toDataURL('image/jpeg', 0.7);
-      const preview = document.getElementById('extra-foto-preview');
-      if (preview) { preview.src = currentExtraPhoto; preview.style.display = 'block'; }
-    };
-    img.src = ev.target.result;
-  };
-  reader.readAsDataURL(file);
+  compressImageFile(file).then((dataUrl) => {
+    currentExtraPhoto = dataUrl;
+    const preview = document.getElementById('extra-foto-preview');
+    if (preview) { preview.src = currentExtraPhoto; preview.style.display = 'block'; }
+  }).catch((err) => {
+    console.warn('handleExtraPhotoSelect', err);
+    showToast('No se pudo procesar la foto');
+  });
 }
+
 
 
 
@@ -2609,9 +2671,9 @@ async function openDetalleMaterial(id) {
     for (const l of activos) {
       let cls = '';
       if (l.caducidad) {
-        const cad = new Date(l.caducidad);
-        if (cad < hoy) cls = 'caducado';
-        else if (cad <= en30) cls = 'proximo';
+        const nivel = caducidadNivel(l.caducidad);
+        if (nivel === 'caducado') cls = 'caducado';
+        else if (nivel === 'proximo30') cls = 'proximo';
       }
       lotesHtml += `<div class="lote-item ${cls}">
         <div class="lote-header">
@@ -2656,13 +2718,7 @@ async function openDetalleExtra(modulo, id) {
   document.getElementById('dx-tipo-stock').textContent = modulo === 'vacunas' ? 'Vacuna' : 'Laboratorio';
   document.getElementById('dx-stock').textContent = (item.stock != null ? item.stock : 0) + ' unidades';
   document.getElementById('dx-stock-minimo').textContent = (item.stockMinimo != null ? item.stockMinimo : 0) + ' uds';
-  document.getElementById('dx-caducidad').textContent = item.caducidad || '—';
-  const dxNotas = document.getElementById('dx-notas');
-  const loteLine = item.lote ? ('Lote: ' + item.lote) : '';
-  // show lote in notas line prefix if field exists
-  if (document.getElementById('dx-referencia')) {
-    document.getElementById('dx-referencia').textContent = item.lote || '—';
-  }
+  document.getElementById('dx-caducidad').textContent = item.caducidad ? formatDateShort(item.caducidad) : '—';
   document.getElementById('dx-notas').textContent = item.notas || '—';
   document.getElementById('dx-row-cad').style.display = 'block';
   document.getElementById('dx-lotes-title').style.display = 'none';
@@ -2672,7 +2728,20 @@ async function openDetalleExtra(modulo, id) {
   if (item.foto) { foto.src = item.foto; foto.style.display = 'block'; }
   else { foto.style.display = 'none'; }
 
-  document.getElementById('dx-movs').innerHTML = '<p class="text-muted text-sm">Los movimientos actualizan el stock del ítem</p>';
+  const movs = Array.isArray(item.movimientos) ? item.movimientos.slice(0, 20) : [];
+  let movHtml = '';
+  if (!movs.length) {
+    movHtml = '<p class="text-muted text-sm">Sin movimientos registrados</p>';
+  } else {
+    for (const m of movs) {
+      movHtml += `<div class="mov-item"><div>
+        <div class="mov-tipo ${m.tipo}">${m.tipo === 'entrada' ? '➕ Entrada' : '➖ Salida'} · ${m.cantidad} uds</div>
+        <div class="mov-audit">👤 ${escapeHtml(m.usuario || m.username || '—')} · 🕒 ${formatDate(m.fecha)}</div>
+        <div class="mov-audit">📋 ${escapeHtml(m.motivo || '—')}${m.lote ? ' · Lote ' + escapeHtml(String(m.lote)) : ''}</div>
+      </div></div>`;
+    }
+  }
+  document.getElementById('dx-movs').innerHTML = movHtml;
   document.getElementById('modal-detalle-extra').classList.add('show');
 }
 

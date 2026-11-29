@@ -1,3 +1,7 @@
+/* MediStock sync.js — v59
+ * Resumen: isValidSyncPayload; pullFromCloud no pisa cambios locales recientes (gracia 2s); importBackupFile valida JSON/payload.
+ * Verificar: sync tras editar local no borra datos; importar backup inválido muestra error.
+ */
 // MediStock - Sincronización entre dispositivos (Cloudflare / Netlify / local)
 const SYNC_URL = "/api/sync";
 const LOCAL_REV_KEY = "medistock_data_rev";
@@ -75,7 +79,10 @@ async function putAll(storeName, items) {
 }
 
 async function importAllData(data) {
-  if (!data) return false;
+  if (!data || typeof data !== "object") {
+    console.warn("importAllData: data inválida");
+    return false;
+  }
   await clearStore("users");
   await clearStore("medicamentos");
   await clearStore("lotes");
@@ -137,6 +144,19 @@ async function pushToCloud() {
   }
 }
 
+function isValidSyncPayload(data) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return false;
+  // Debe parecer un backup MediStock (al menos users o medicamentos o materiales)
+  if (data.medicamentos && !Array.isArray(data.medicamentos)) return false;
+  if (data.users && !Array.isArray(data.users)) return false;
+  if (data.lotes && !Array.isArray(data.lotes)) return false;
+  if (data.movimientos && !Array.isArray(data.movimientos)) return false;
+  if (!data.medicamentos && !data.users && !data.materiales && !data.laboratorio && !data.vacunas && !data.kits) {
+    return false;
+  }
+  return true;
+}
+
 async function pullFromCloud() {
   if (!navigator.onLine) return { ok: false, offline: true };
   try {
@@ -150,37 +170,46 @@ async function pullFromCloud() {
       throw new Error((data && data.error) || ("HTTP " + res.status));
     }
     if (!data || (!data.medicamentos && !data.users)) return { ok: true, empty: true };
+    if (!isValidSyncPayload(data)) {
+      console.warn("pullFromCloud: payload remoto no válido, se ignora");
+      return { ok: false, error: "Payload remoto inválido" };
+    }
 
     const local = await exportAllData();
     const remoteTime = new Date(data.updatedAt || 0).getTime();
     const localTime = new Date(getLocalDataRev()).getTime();
+    if (isNaN(remoteTime)) {
+      console.warn("pullFromCloud: updatedAt remoto inválido");
+    }
 
     const localMovs = (local.movimientos || []).length + (local.movimientosMaterial || []).length;
     const remoteMovs = (data.movimientos || []).length + (data.movimientosMaterial || []).length;
     const localMeds = (local.medicamentos || []).length;
-    const remoteMeds = (data.medicamentos || []).length;
 
     // Vacío de verdad (sin catálogo ni movimientos)
     const localEmpty = localMeds === 0 && localMovs === 0;
 
-    // Preferir nube si: está vacía local, o la nube es más nueva, o la nube tiene más actividad
+    // Margen de 2s: evita que un pull justo tras un edit local pise cambios recientes
+    const LOCAL_GRACE_MS = 2000;
+    const localIsNewer = localTime > remoteTime + LOCAL_GRACE_MS;
+
+    // Preferir nube solo si local vacío o remoto claramente más nuevo / con más actividad
     const preferRemote =
       localEmpty ||
-      remoteTime > localTime ||
-      (remoteTime === localTime && remoteMovs > localMovs) ||
-      (localMovs === 0 && remoteMovs > 0);
+      (!localIsNewer && remoteTime > localTime) ||
+      (!localIsNewer && remoteTime === localTime && remoteMovs > localMovs) ||
+      (localMovs === 0 && remoteMovs > 0 && !localIsNewer);
 
     if (preferRemote) {
       await importAllData(data);
-      // Alinear revisión local con la de la nube (no es un cambio local nuevo)
       try { localStorage.setItem(LOCAL_REV_KEY, data.updatedAt || new Date().toISOString()); } catch (e) {}
       localStorage.setItem("medistock_last_sync", data.updatedAt || new Date().toISOString());
       updateSyncStatus(true);
       return { ok: true, imported: true };
     }
 
-    // Este dispositivo tiene cambios más nuevos → subir
-    if (localTime > remoteTime) {
+    // Este dispositivo tiene cambios más nuevos → subir (no sobrescribir local)
+    if (localIsNewer || localTime > remoteTime) {
       await pushToCloud();
       return { ok: true, pushed: true };
     }
@@ -189,6 +218,7 @@ async function pullFromCloud() {
     return { ok: true, upToDate: true };
   } catch (e) {
     console.warn("pullFromCloud failed", e);
+
     updateSyncStatus(false);
     return { ok: false, error: e.message };
   }
@@ -295,19 +325,31 @@ function importBackupFile() {
     if (!file) return;
     try {
       const text = await file.text();
-      const data = JSON.parse(text);
-      if (!data.medicamentos && !data.users) {
-        showToast("Archivo no válido");
+      let data;
+      try {
+        data = JSON.parse(text);
+      } catch (parseErr) {
+        console.warn("importBackupFile JSON", parseErr);
+        showToast("El archivo no es un JSON válido");
+        return;
+      }
+      if (typeof isValidSyncPayload === "function" ? !isValidSyncPayload(data) : (!data || (!data.medicamentos && !data.users))) {
+        showToast("Archivo no válido (no parece una copia MediStock)");
         return;
       }
       if (!confirm("¿Importar esta copia? Se reemplazarán los datos de este dispositivo.")) return;
       await importAllData(data);
+      try {
+        if (data.updatedAt) localStorage.setItem(LOCAL_REV_KEY, data.updatedAt);
+        else touchLocalData();
+      } catch (e2) { console.warn(e2); }
       showToast("Copia importada");
       if (typeof loadDashboard === "function") loadDashboard();
       if (typeof loadInventario === "function") loadInventario();
       scheduleSync();
     } catch (err) {
-      showToast("Error al importar: " + err.message);
+      console.warn("importBackupFile", err);
+      showToast("Error al importar: " + (err && err.message ? err.message : String(err)));
     }
   };
   input.click();
